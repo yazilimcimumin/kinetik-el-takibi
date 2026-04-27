@@ -1,0 +1,19 @@
+version: '3.8'
+
+services:
+  visualhands:
+    build: .
+    container_name: visualhands_app
+    privileged: true
+    network_mode: host
+    environment:
+      - DISPLAY=${DISPLAY}
+      - QT_X11_NO_MITSHM=1
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      - /dev/video0:/dev/video0
+      - .:/app
+    devices:
+      - /dev/video0:/dev/video0
+    stdin_open: true
+    tty: true
