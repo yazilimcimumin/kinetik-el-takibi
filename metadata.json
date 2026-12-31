@@ -1,0 +1,5 @@
+{
+  "name": "Kinetik El Takip Sistemi",
+  "description": "Gerçek zamanlı, düşük gecikmeli el iskelet takibi ve derinlik duyarlı kinetik çizim uygulaması.",
+  "requestFramePermissions": ["camera"]
+}
