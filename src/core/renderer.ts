@@ -11,6 +11,7 @@ import type {
   ShockwaveRipple,
   StringParticle,
   TrailPoint,
+  VideoRect,
 } from '../types';
 import type { DraftString } from './stringInstrument';
 
@@ -26,6 +27,7 @@ export const HAND_CONNECTIONS: ReadonlyArray<readonly [number, number]> = [
 export interface RenderFrameParams {
   ctx: CanvasRenderingContext2D;
   video: HTMLVideoElement | null;
+  videoRect: VideoRect;
   drawingCanvas: HTMLCanvasElement;
   hands: NormalizedLandmark[][];
   gestures: HandGestureState[];
@@ -59,6 +61,7 @@ export class Renderer {
     const {
       ctx,
       video,
+      videoRect,
       drawingCanvas,
       hands,
       gestures,
@@ -92,9 +95,10 @@ export class Renderer {
     if (video && video.readyState >= 2 && backdropMode !== 'void') {
       ctx.save();
       ctx.globalAlpha = backdropMode === 'camera' ? 0.65 : 0.22;
-      ctx.translate(width, 0);
+      // Ayna efektli, en-boy oranı %100 korunan kamera çizimi
+      ctx.translate(videoRect.x + videoRect.w, videoRect.y);
       ctx.scale(-1, 1);
-      ctx.drawImage(video, 0, 0, width, height);
+      ctx.drawImage(video, 0, 0, videoRect.w, videoRect.h);
       ctx.restore();
     }
 
@@ -147,17 +151,17 @@ export class Renderer {
     // 5. Parmak ucu enerji izi
     this.drawTrails(ctx, trails);
 
-    // 6. El iskeletleri
+    // 6. El iskeletleri (videoRect ile piksel hassasiyetinde hizalı)
     for (let i = 0; i < hands.length; i++) {
       const color = i === 0 ? activeColor : secondaryColor;
-      this.drawHandSkeleton(ctx, hands[i], width, height, color);
+      this.drawHandSkeleton(ctx, hands[i], videoRect, color);
     }
 
     // 7. Jest göstergeleri
     for (let i = 0; i < gestures.length; i++) {
       const g = gestures[i];
       const color = i === 0 ? activeColor : secondaryColor;
-      this.drawGestureAffordance(ctx, g, width, height, mode, brushSize, eraserRadius, color);
+      this.drawGestureAffordance(ctx, g, videoRect, mode, brushSize, eraserRadius, color);
     }
   }
 
@@ -491,14 +495,13 @@ export class Renderer {
   private drawHandSkeleton(
     ctx: CanvasRenderingContext2D,
     landmarks: NormalizedLandmark[],
-    width: number,
-    height: number,
+    rect: VideoRect,
     accentColor: string,
   ): void {
     const len = Math.min(21, landmarks.length);
     for (let i = 0; i < len; i++) {
-      this.ptsX[i] = landmarks[i].x * width;
-      this.ptsY[i] = landmarks[i].y * height;
+      this.ptsX[i] = rect.x + landmarks[i].x * rect.w;
+      this.ptsY[i] = rect.y + landmarks[i].y * rect.h;
     }
 
     ctx.save();
@@ -539,21 +542,41 @@ export class Renderer {
   private drawGestureAffordance(
     ctx: CanvasRenderingContext2D,
     g: HandGestureState,
-    width: number,
-    height: number,
+    rect: VideoRect,
     mode: AppMode,
     brushSize: number,
     eraserRadius: number,
     color: string,
   ): void {
-    const ix = g.indexPos.x * width;
-    const iy = g.indexPos.y * height;
-    const px = g.palmCenter.x * width;
-    const py = g.palmCenter.y * height;
+    const ix = rect.x + g.indexPos.x * rect.w;
+    const iy = rect.y + g.indexPos.y * rect.h;
+    const px = rect.x + g.palmCenter.x * rect.w;
+    const py = rect.y + g.palmCenter.y * rect.h;
 
     ctx.save();
 
-    if (g.gesture === 'erase' && (mode === 'draw' || mode === 'mandala' || mode === 'music')) {
+    if (
+      g.eraseProgress > 0.08 &&
+      g.eraseProgress < 1 &&
+      (mode === 'draw' || mode === 'mandala' || mode === 'music')
+    ) {
+      // Açık avuç silgi onay halkası (kazara silmeyi önler)
+      const r = mode === 'music' ? Config.STRING_ERASE_RADIUS : eraserRadius;
+      ctx.strokeStyle = 'rgba(251, 113, 133, 0.85)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(
+        px,
+        py,
+        r * 0.75,
+        -Math.PI / 2,
+        -Math.PI / 2 + Math.PI * 2 * g.eraseProgress,
+      );
+      ctx.stroke();
+    } else if (
+      g.gesture === 'erase' &&
+      (mode === 'draw' || mode === 'mandala' || mode === 'music')
+    ) {
       const r = mode === 'music' ? Config.STRING_ERASE_RADIUS : eraserRadius;
       ctx.strokeStyle = 'rgba(251, 113, 133, 0.92)';
       ctx.fillStyle = 'rgba(251, 113, 133, 0.12)';

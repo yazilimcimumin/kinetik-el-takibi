@@ -13,7 +13,7 @@ import { SynthEngine } from './audio/synthEngine';
 import { Hud, type PointerTool } from './components/Hud';
 import { Config, PALETTE_PRESETS, PERFORMANCE_PROFILES } from './config';
 import { KineticCanvas } from './core/canvas';
-import { HandTracker } from './core/handTracker';
+import { HandTracker, computeVideoRect } from './core/handTracker';
 import { ParticleField, type FieldAttractor } from './core/particleField';
 import { Renderer } from './core/renderer';
 import { RhythmPads, type DrumLayoutId } from './core/rhythmPads';
@@ -67,7 +67,7 @@ export default function App() {
   const stringInstrumentRef = useRef<StringInstrument>(new StringInstrument());
   const rhythmPadsRef = useRef<RhythmPads>(new RhythmPads());
   const particleFieldRef = useRef<ParticleField>(
-    new ParticleField(PERFORMANCE_PROFILES.turbo.particleCount, 1280, 720),
+    new ParticleField(PERFORMANCE_PROFILES.balanced.particleCount, 1280, 720),
   );
   const synthRef = useRef<SynthEngine>(new SynthEngine());
 
@@ -97,11 +97,11 @@ export default function App() {
   // UI state
   const [status, setStatus] = useState<CameraStatus>('loading');
   const [statusMessage, setStatusMessage] = useState(
-    'Kamera ve düşük gecikmeli el takip motoru hazırlanıyor...',
+    'Kamera ve hassas el takip motoru hazırlanıyor...',
   );
   const [inputSource, setInputSource] = useState<InputSource>('camera');
   const [delegateLabel, setDelegateLabel] = useState<string | null>(null);
-  const [profile, setProfile] = useState<PerformanceProfile>('turbo');
+  const [profile, setProfile] = useState<PerformanceProfile>('balanced');
 
   const [mode, setMode] = useState<AppMode>('draw');
   const [backdropMode, setBackdropMode] = useState<BackdropMode>('dim');
@@ -409,7 +409,13 @@ export default function App() {
 
         let measuredLatency = 0;
 
-        // 1. Kamera modunda yüksek hızlı el takibi
+        // Kamera görüntüsü ve el noktalarının birebir örtüşmesi için ortak cover dikdörtgeni
+        const videoRect =
+          inputSourceRef.current === 'camera' && video && video.videoWidth > 0
+            ? computeVideoRect(video.videoWidth, video.videoHeight, w, h)
+            : { x: 0, y: 0, w, h };
+
+        // 1. Kamera modunda yüksek hızlı ve hizalı el takibi
         if (
           inputSourceRef.current === 'camera' &&
           tracker &&
@@ -435,11 +441,16 @@ export default function App() {
               if (!g) continue;
               gestures.push(g);
 
-              const ix = g.indexPos.x * w;
-              const iy = g.indexPos.y * h;
-              const px = g.palmCenter.x * w;
-              const py = g.palmCenter.y * h;
-              const speedPxPerSec = Math.hypot(g.indexVel.x * w, g.indexVel.y * h);
+              const ix = videoRect.x + g.indexPos.x * videoRect.w;
+              const iy = videoRect.y + g.indexPos.y * videoRect.h;
+              const px = videoRect.x + g.palmCenter.x * videoRect.w;
+              const py = videoRect.y + g.palmCenter.y * videoRect.h;
+              const pinchX = videoRect.x + g.pinchCenter.x * videoRect.w;
+              const pinchY = videoRect.y + g.pinchCenter.y * videoRect.h;
+              const speedPxPerSec = Math.hypot(
+                g.indexVel.x * videoRect.w,
+                g.indexVel.y * videoRect.h,
+              );
               const handColor =
                 handId === 0 ? currentPalette.primary : currentPalette.secondary;
 
@@ -471,12 +482,13 @@ export default function App() {
                 }
 
                 if (g.gesture === 'resize') {
+                  // Ölçekten bağımsız parmak aralığı (0.18 kapalı -> 0.85 açık)
                   const mapped = Math.round(
                     Math.max(
                       Config.LINE_THICKNESS_MIN,
                       Math.min(
                         Config.LINE_THICKNESS_MAX,
-                        ((g.spreadDistance - 0.025) / 0.12) * 34 + 3,
+                        ((g.spreadDistance - 0.16) / 0.65) * 34 + 3,
                       ),
                     ),
                   );
@@ -497,7 +509,7 @@ export default function App() {
                   if (!stringsEngine.isManipulating(handId)) {
                     stringsEngine.startPinch(
                       handId,
-                      { x: g.pinchCenter.x * w, y: g.pinchCenter.y * h },
+                      { x: pinchX, y: pinchY },
                       w,
                       h,
                       synth,
@@ -505,7 +517,7 @@ export default function App() {
                   } else {
                     stringsEngine.updatePinch(
                       handId,
-                      { x: g.pinchCenter.x * w, y: g.pinchCenter.y * h },
+                      { x: pinchX, y: pinchY },
                       w,
                       h,
                       synth,
@@ -581,10 +593,10 @@ export default function App() {
             for (let i = 0; i < lastGesturesRef.current.length; i++) {
               const g = lastGesturesRef.current[i];
               attractors.push({
-                x: g.palmCenter.x * w,
-                y: g.palmCenter.y * h,
-                vx: g.indexVel.x * w * 0.4,
-                vy: g.indexVel.y * h * 0.4,
+                x: videoRect.x + g.palmCenter.x * videoRect.w,
+                y: videoRect.y + g.palmCenter.y * videoRect.h,
+                vx: g.indexVel.x * videoRect.w * 0.4,
+                vy: g.indexVel.y * videoRect.h * 0.4,
                 strength: g.gesture === 'pinch' ? 1.55 : 1.0,
                 isSingularity: g.gesture === 'pinch',
               });
@@ -613,6 +625,7 @@ export default function App() {
           rendererRef.current.render({
             ctx,
             video: inputSourceRef.current === 'camera' ? video : null,
+            videoRect,
             drawingCanvas: kc.getCanvas(),
             hands: lastHandsRef.current,
             gestures: lastGesturesRef.current,

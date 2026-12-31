@@ -33,25 +33,34 @@ export interface Point2D {
   y: number;
 }
 
+export interface VideoRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface HandGestureState {
   handId: number;
   gesture: GestureType;
-  /** Filtered index fingertip (normalized 0..1, mirrored) */
+  /** Filtered index fingertip (normalized 0..1 within video frame, mirrored) */
   indexPos: Point2D;
   /** Index velocity (normalized units / sec) */
   indexVel: Point2D;
-  /** Thumb tip (normalized 0..1, mirrored) */
+  /** Thumb tip (normalized 0..1 within video frame, mirrored) */
   thumbPos: Point2D;
-  /** Midpoint between thumb & index (normalized 0..1, mirrored) */
+  /** Midpoint between thumb & index (normalized 0..1 within video frame, mirrored) */
   pinchCenter: Point2D;
-  /** Palm center (normalized 0..1, mirrored) */
+  /** Palm center (normalized 0..1 within video frame, mirrored) */
   palmCenter: Point2D;
   /** Normalized depth (indexTip.z) */
   depth: number;
-  /** Distance between index & thumb (normalized) */
+  /** Scale-invariant pinch ratio (distance / palmScale) */
   pinchDistance: number;
-  /** Distance between index & middle tips (normalized, for brush sizing) */
+  /** Scale-invariant spread ratio between index & middle tips */
   spreadDistance: number;
+  /** Progress of open-palm erase confirmation (0..1) */
+  eraseProgress: number;
   /** Progress of fist hold export (0..1) */
   exportProgress: number;
   /** True right on the frame fist hold completes */

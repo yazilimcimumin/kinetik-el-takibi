@@ -9,20 +9,20 @@ import type {
 
 /** Sistem ve Enstrüman Konfigürasyonu */
 export const Config = {
-  // Kamera (yüksek hız için dengeli yakalama)
-  CAMERA_WIDTH: 960,
-  CAMERA_HEIGHT: 540,
+  // Kamera (yüksek doğruluk ve hız için doğal 16:9 profil)
+  CAMERA_WIDTH: 1280,
+  CAMERA_HEIGHT: 720,
   CAMERA_FPS: 60,
 
-  // MediaPipe Hand Landmarker
+  // MediaPipe Hand Landmarker (yanlış pozitifleri azaltan yüksek güven eşikleri)
   MEDIAPIPE_WASM_URL:
     'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm',
   MODEL_URL:
     'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
   MAX_HANDS: 2,
-  MIN_HAND_DETECTION_CONFIDENCE: 0.58,
-  MIN_HAND_PRESENCE_CONFIDENCE: 0.55,
-  MIN_TRACKING_CONFIDENCE: 0.52,
+  MIN_HAND_DETECTION_CONFIDENCE: 0.72,
+  MIN_HAND_PRESENCE_CONFIDENCE: 0.7,
+  MIN_TRACKING_CONFIDENCE: 0.68,
 
   // Varsayılan çizim değerleri
   CANVAS_BG: '#06070a',
@@ -39,10 +39,12 @@ export const Config = {
   SKELETON_THICKNESS: 2,
   SKELETON_CIRCLE_RADIUS: 3.5,
 
-  // Jest algılama
-  PINCH_THRESHOLD: 0.052,
-  PINCH_RELEASE_THRESHOLD: 0.068,
-  FIST_EXPORT_HOLD_MS: 1100,
+  // El boyutuna bağımsız (scale-invariant) jest eşikleri
+  PINCH_RATIO_ENTER: 0.34,
+  PINCH_RATIO_EXIT: 0.44,
+  ERASE_HOLD_MS: 220, // Kazara silmeyi önlemek için açık avuç doğrulama süresi
+  FIST_HOLD_MS: 120,
+  FIST_EXPORT_HOLD_MS: 1150,
 
   // Müzik telleri
   STRING_MIN_LENGTH: 80,
@@ -66,13 +68,12 @@ export const Config = {
 
 export interface ProfileSettings {
   label: string;
-  /** MediaPipe'a verilen yeniden boyutlandırılmış tespit genişliği (0 = orijinal) */
-  detectWidth: number;
-  detectHeight: number;
+  /** MediaPipe tespit genişliği — en-boy oranı korunarak yükseklik otomatik hesaplanır (0 = doğal) */
+  detectMaxWidth: number;
   /** One Euro Filter parametreleri */
   minCutoff: number;
   beta: number;
-  /** Hızlı harekette ileri tahmin süresi (sn) */
+  /** Hızlı harekette minimal ileri tahmin süresi (sn) */
   leadSec: number;
   /** Parçacık sayısı */
   particleCount: number;
@@ -81,29 +82,26 @@ export interface ProfileSettings {
 export const PERFORMANCE_PROFILES: Record<PerformanceProfile, ProfileSettings> = {
   turbo: {
     label: 'Turbo',
-    detectWidth: 320,
-    detectHeight: 180,
-    minCutoff: 2.4,
-    beta: 0.09,
-    leadSec: 0.018,
+    detectMaxWidth: 480,
+    minCutoff: 2.2,
+    beta: 0.065,
+    leadSec: 0.008,
     particleCount: 280,
   },
   balanced: {
     label: 'Dengeli',
-    detectWidth: 480,
-    detectHeight: 270,
-    minCutoff: 1.75,
-    beta: 0.06,
-    leadSec: 0.012,
+    detectMaxWidth: 640,
+    minCutoff: 1.85,
+    beta: 0.05,
+    leadSec: 0.005,
     particleCount: 420,
   },
   detail: {
     label: 'Detay',
-    detectWidth: 0,
-    detectHeight: 0,
-    minCutoff: 1.25,
-    beta: 0.038,
-    leadSec: 0.008,
+    detectMaxWidth: 0,
+    minCutoff: 1.4,
+    beta: 0.035,
+    leadSec: 0.003,
     particleCount: 520,
   },
 };
