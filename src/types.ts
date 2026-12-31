@@ -152,3 +152,12 @@ export interface PalettePreset {
   primary: string;
   secondary: string;
 }
+
+export interface BetaFlags {
+  chordEngine: boolean;
+  dualHandMod: boolean;
+  looper: boolean;
+  webMidi: boolean;
+  videoRecorder: boolean;
+}
+

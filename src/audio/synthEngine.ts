@@ -9,21 +9,30 @@ export interface QuantizedPitch {
   color: string;
 }
 
+export interface SynthEventListeners {
+  onNote?: (freq: number, midi: number, velocity: number, panX: number) => void;
+  onDrum?: (kind: DrumKind, velocity: number, panX: number) => void;
+}
+
 export class SynthEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private masterFilter: BiquadFilterNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private reverbInput: GainNode | null = null;
   private delayInput: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
+  private mediaDestination: MediaStreamAudioDestinationNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private frequencyData: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(64));
 
   private instrument: InstrumentId = 'harp';
   private scale: ScaleId = 'hijaz';
   private muted = false;
+  private chordEngine = false;
   private lastTuneTickMs = 0;
   private lastChimeMs = 0;
+  private listeners: SynthEventListeners = {};
 
   async ensureUnlocked(): Promise<void> {
     if (!this.ctx) {
@@ -78,9 +87,18 @@ export class SynthEngine {
       delayFeedback.connect(delayNode);
       delayFilter.connect(compressor);
 
-      compressor.connect(masterGain);
+      const masterFilter = ctx.createBiquadFilter();
+      masterFilter.type = 'lowpass';
+      masterFilter.frequency.value = 14000;
+      masterFilter.Q.value = 1.2;
+
+      const mediaDestination = ctx.createMediaStreamDestination();
+
+      compressor.connect(masterFilter);
+      masterFilter.connect(masterGain);
       masterGain.connect(analyser);
       analyser.connect(ctx.destination);
+      masterGain.connect(mediaDestination);
 
       // Bir kez oluşturulan beyaz gürültü tamponu (davullar için sıfır gecikme)
       const noiseLen = Math.floor(ctx.sampleRate * 0.4);
@@ -91,10 +109,12 @@ export class SynthEngine {
       }
 
       this.compressor = compressor;
+      this.masterFilter = masterFilter;
       this.masterGain = masterGain;
       this.reverbInput = reverbInput;
       this.delayInput = delayInput;
       this.analyser = analyser;
+      this.mediaDestination = mediaDestination;
       this.noiseBuffer = noiseBuf;
     }
 
@@ -182,8 +202,50 @@ export class SynthEngine {
     return { midi, freq, noteName, color };
   }
 
-  /** Tel / melodik nota çal */
-  playPluck(freq: number, velocity: number, panX: number): void {
+  setChordEngine(enabled: boolean): void {
+    this.chordEngine = enabled;
+  }
+
+  setEventListeners(listeners: SynthEventListeners): void {
+    this.listeners = listeners;
+  }
+
+  /** Video kaydedici için canlı ses akışını döndür */
+  getAudioStream(): MediaStream | null {
+    return this.mediaDestination?.stream ?? null;
+  }
+
+  /** İkinci el yüksekliği ile canlı filtre kesim frekansı + reverb kuyruğu modülasyonu (0..1) */
+  setModulation(normalized01: number): number {
+    const clamped = Math.max(0, Math.min(1, normalized01));
+    // Üstel eğri: insan kulağına doğal gelen frekans tepkisi (220 Hz -> 14000 Hz)
+    const cutoffHz = 220 * Math.pow(14000 / 220, clamped);
+    if (this.ctx && this.masterFilter) {
+      this.masterFilter.frequency.setTargetAtTime(cutoffHz, this.ctx.currentTime, 0.03);
+    }
+    if (this.ctx && this.reverbInput) {
+      const rev = 0.16 + (1 - clamped) * 0.56;
+      this.reverbInput.gain.setTargetAtTime(rev, this.ctx.currentTime, 0.05);
+    }
+    return cutoffHz;
+  }
+
+  resetModulation(): void {
+    if (this.ctx && this.masterFilter) {
+      this.masterFilter.frequency.setTargetAtTime(14000, this.ctx.currentTime, 0.08);
+    }
+    if (this.ctx && this.reverbInput) {
+      this.reverbInput.gain.setTargetAtTime(0.34, this.ctx.currentTime, 0.08);
+    }
+  }
+
+  /** Tel / melodik nota çal (opsiyonel fromLoop ile sonsuz kayıt döngüsünü önler) */
+  playPluck(freq: number, velocity: number, panX: number, fromLoop = false): void {
+    const approxMidi = Math.round(69 + 12 * Math.log2(Math.max(20, freq) / 440));
+    if (!fromLoop) {
+      this.listeners.onNote?.(freq, approxMidi, velocity, panX);
+    }
+
     if (this.muted) return;
     if (!this.ctx || !this.compressor || !this.reverbInput || !this.delayInput) {
       void this.ensureUnlocked();
@@ -193,7 +255,28 @@ export class SynthEngine {
       void this.ctx.resume();
     }
 
-    const now = this.ctx.currentTime;
+    this.triggerSingleVoice(freq, velocity, panX, 0);
+
+    // Beta: Akor Motoru (gama uygun 5'li ve oktav mikro-strum armonileri)
+    if (this.chordEngine && !fromLoop) {
+      const scaleDef = SCALES[this.scale];
+      const thirdInterval = scaleDef.intervals[2] ?? 4;
+      const fifthInterval = scaleDef.intervals[4] ?? 7;
+      const harm1 = freq * Math.pow(2, thirdInterval / 12);
+      const harm2 = freq * Math.pow(2, fifthInterval / 12);
+      this.triggerSingleVoice(harm1, velocity * 0.45, Math.max(0.05, panX - 0.08), 0.03);
+      this.triggerSingleVoice(harm2, velocity * 0.4, Math.min(0.95, panX + 0.08), 0.062);
+    }
+  }
+
+  private triggerSingleVoice(
+    freq: number,
+    velocity: number,
+    panX: number,
+    delayOffsetSec: number,
+  ): void {
+    if (!this.ctx || !this.compressor || !this.reverbInput || !this.delayInput) return;
+    const now = this.ctx.currentTime + delayOffsetSec;
     const vel = Math.min(1, Math.max(0.14, velocity));
 
     const panner = this.ctx.createStereoPanner();
@@ -324,7 +407,10 @@ export class SynthEngine {
   }
 
   /** Ritim Modu: Prosedürel TR-808 / 909 / FM Perküsyon */
-  playDrum(kind: DrumKind, velocity: number, panX: number): void {
+  playDrum(kind: DrumKind, velocity: number, panX: number, fromLoop = false): void {
+    if (!fromLoop) {
+      this.listeners.onDrum?.(kind, velocity, panX);
+    }
     if (this.muted) return;
     if (!this.ctx || !this.compressor || !this.reverbInput) {
       void this.ensureUnlocked();

@@ -9,7 +9,10 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
+import { LoopEngine } from './audio/loopEngine';
+import { MidiEngine, type MidiPortInfo } from './audio/midiEngine';
 import { SynthEngine } from './audio/synthEngine';
+import { BetaPanel, BetaStrip } from './components/BetaPanel';
 import { Hud, type PointerTool } from './components/Hud';
 import { Config, PALETTE_PRESETS, PERFORMANCE_PROFILES } from './config';
 import { KineticCanvas } from './core/canvas';
@@ -18,10 +21,12 @@ import { ParticleField, type FieldAttractor } from './core/particleField';
 import { Renderer } from './core/renderer';
 import { RhythmPads, type DrumLayoutId } from './core/rhythmPads';
 import { StringInstrument } from './core/stringInstrument';
+import { PerformanceRecorder } from './core/videoRecorder';
 import { GestureDetector } from './logic/gestureDetector';
 import type {
   AppMode,
   BackdropMode,
+  BetaFlags,
   CameraStatus,
   HandGestureState,
   InputSource,
@@ -35,6 +40,32 @@ import type {
   TelemetrySnapshot,
   TrailPoint,
 } from './types';
+
+const BETA_STORAGE_KEY = 'kinetik_beta_flags_v1';
+const DEFAULT_BETA_FLAGS: BetaFlags = {
+  chordEngine: false,
+  dualHandMod: false,
+  looper: false,
+  webMidi: false,
+  videoRecorder: false,
+};
+
+function loadInitialBetaFlags(): BetaFlags {
+  try {
+    const raw = localStorage.getItem(BETA_STORAGE_KEY);
+    if (!raw) return DEFAULT_BETA_FLAGS;
+    const parsed = JSON.parse(raw) as Partial<BetaFlags>;
+    return {
+      chordEngine: Boolean(parsed.chordEngine),
+      dualHandMod: Boolean(parsed.dualHandMod),
+      looper: Boolean(parsed.looper),
+      webMidi: false,
+      videoRecorder: Boolean(parsed.videoRecorder),
+    };
+  } catch {
+    return DEFAULT_BETA_FLAGS;
+  }
+}
 
 function formatCameraError(err: unknown): string {
   if (err instanceof DOMException) {
@@ -70,6 +101,9 @@ export default function App() {
     new ParticleField(PERFORMANCE_PROFILES.balanced.particleCount, 1280, 720),
   );
   const synthRef = useRef<SynthEngine>(new SynthEngine());
+  const loopRef = useRef<LoopEngine>(new LoopEngine(6000));
+  const midiRef = useRef<MidiEngine>(new MidiEngine());
+  const recorderRef = useRef<PerformanceRecorder>(new PerformanceRecorder());
 
   const streamRef = useRef<MediaStream | null>(null);
   const rafIdRef = useRef<number | null>(null);
@@ -119,6 +153,20 @@ export default function App() {
     Config.SHOW_TELEMETRY,
   );
   const [showHelp, setShowHelp] = useState<boolean>(Config.SHOW_HELP);
+  const [showBeta, setShowBeta] = useState(false);
+  const [betaFlags, setBetaFlags] = useState<BetaFlags>(() => loadInitialBetaFlags());
+  const [midiPorts, setMidiPorts] = useState<MidiPortInfo[]>([]);
+  const [midiError, setMidiError] = useState<string | null>(null);
+  const [selectedMidiId, setSelectedMidiId] = useState<string | null>(null);
+  const [loopUi, setLoopUi] = useState({
+    recording: false,
+    playing: false,
+    progress: 0,
+    count: 0,
+  });
+  const [videoRecording, setVideoRecording] = useState(false);
+  const [videoElapsedSec, setVideoElapsedSec] = useState(0);
+  const [modCutoffHz, setModCutoffHz] = useState<number | null>(null);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(Config.FULLSCREEN);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -139,6 +187,9 @@ export default function App() {
   const pointerToolRef = useRef(pointerTool);
   const inputSourceRef = useRef(inputSource);
   const profileRef = useRef(profile);
+  const betaFlagsRef = useRef<BetaFlags>(betaFlags);
+  const lastBetaUiSyncRef = useRef(0);
+  const modActiveRef = useRef(false);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -164,6 +215,43 @@ export default function App() {
   useEffect(() => {
     profileRef.current = profile;
   }, [profile]);
+  useEffect(() => {
+    betaFlagsRef.current = betaFlags;
+    synthRef.current.setChordEngine(betaFlags.chordEngine);
+    try {
+      localStorage.setItem(
+        BETA_STORAGE_KEY,
+        JSON.stringify({ ...betaFlags, webMidi: false }),
+      );
+    } catch {
+      // Yerel depolama kısıtlaması
+    }
+  }, [betaFlags]);
+
+  useEffect(() => {
+    const synth = synthRef.current;
+    synth.setEventListeners({
+      onNote: (freq, midi, velocity, panX) => {
+        if (betaFlagsRef.current.looper) {
+          loopRef.current.recordNote(freq, midi, velocity, panX, performance.now());
+        }
+        if (betaFlagsRef.current.webMidi) {
+          midiRef.current.sendNote(midi, velocity);
+        }
+      },
+      onDrum: (kind, velocity, panX) => {
+        if (betaFlagsRef.current.looper) {
+          loopRef.current.recordDrum(kind, velocity, panX, performance.now());
+        }
+        if (betaFlagsRef.current.webMidi) {
+          midiRef.current.sendDrum(kind, velocity);
+        }
+      },
+    });
+    return () => {
+      synth.setEventListeners({});
+    };
+  }, []);
 
   const toastTimerRef = useRef<number | null>(null);
   const showToast = useCallback((msg: string) => {
@@ -368,6 +456,132 @@ export default function App() {
       // Tarayıcı tam ekran kısıtlaması
     }
   }, []);
+
+  const handleReconnectMidi = useCallback(async () => {
+    const res = await midiRef.current.connect();
+    if (!res.ok) {
+      setMidiPorts([]);
+      setSelectedMidiId(null);
+      setMidiError(res.error ?? 'MIDI bağlantısı kurulamadı.');
+      return;
+    }
+    setMidiError(null);
+    setMidiPorts(res.ports);
+    setSelectedMidiId((prev) =>
+      prev && res.ports.some((p) => p.id === prev) ? prev : (res.ports[0]?.id ?? null),
+    );
+    showToast(
+      res.ports.length > 0
+        ? `MIDI hazır: ${res.ports.length} port bulundu`
+        : 'MIDI erişimi açıldı (port bekleniyor)',
+    );
+  }, [showToast]);
+
+  const handleSelectMidi = useCallback((id: string) => {
+    midiRef.current.selectOutput(id);
+    setSelectedMidiId(id);
+  }, []);
+
+  const handleToggleBeta = useCallback(
+    (key: keyof BetaFlags) => {
+      const nextVal = !betaFlagsRef.current[key];
+      setBetaFlags((prev) => ({ ...prev, [key]: nextVal }));
+
+      if (key === 'chordEngine') {
+        synthRef.current.setChordEngine(nextVal);
+        showToast(nextVal ? 'Beta: Akor Motoru açıldı' : 'Akor Motoru kapatıldı');
+      } else if (key === 'dualHandMod') {
+        if (!nextVal) {
+          synthRef.current.resetModulation();
+          modActiveRef.current = false;
+          setModCutoffHz(null);
+        }
+        showToast(
+          nextVal
+            ? 'Beta: Çift El Modülasyon açıldı'
+            : 'Çift El Modülasyon kapatıldı',
+        );
+      } else if (key === 'looper') {
+        if (!nextVal) {
+          loopRef.current.clear();
+          setLoopUi({ recording: false, playing: false, progress: 0, count: 0 });
+        }
+        showToast(nextVal ? 'Beta: Canlı Looper açıldı' : 'Canlı Looper kapatıldı');
+      } else if (key === 'webMidi') {
+        if (nextVal) {
+          void handleReconnectMidi();
+        } else {
+          midiRef.current.disconnect();
+          setMidiPorts([]);
+          setMidiError(null);
+          setSelectedMidiId(null);
+          showToast('Web MIDI kapatıldı');
+        }
+      } else if (key === 'videoRecorder') {
+        if (!nextVal && recorderRef.current.isRecording()) {
+          recorderRef.current.stop();
+          setVideoRecording(false);
+          setVideoElapsedSec(0);
+        }
+        showToast(
+          nextVal ? 'Beta: Video Kaydedici açıldı' : 'Video Kaydedici kapatıldı',
+        );
+      }
+    },
+    [handleReconnectMidi, showToast],
+  );
+
+  const handleToggleLoopRecord = useCallback(() => {
+    void synthRef.current.ensureUnlocked();
+    loopRef.current.toggleRecord(performance.now());
+    const st = loopRef.current.getState();
+    setLoopUi((prev) => ({
+      ...prev,
+      recording: st.isRecording,
+      playing: st.isPlaying,
+      count: st.eventCount,
+    }));
+  }, []);
+
+  const handleToggleLoopPlay = useCallback(() => {
+    void synthRef.current.ensureUnlocked();
+    loopRef.current.togglePlay(performance.now());
+    const st = loopRef.current.getState();
+    setLoopUi((prev) => ({
+      ...prev,
+      recording: st.isRecording,
+      playing: st.isPlaying,
+      count: st.eventCount,
+      progress: st.isPlaying ? prev.progress : 0,
+    }));
+  }, []);
+
+  const handleClearLoop = useCallback(() => {
+    loopRef.current.clear();
+    setLoopUi({ recording: false, playing: false, progress: 0, count: 0 });
+    showToast('Loop temizlendi');
+  }, [showToast]);
+
+  const handleToggleVideoRecord = useCallback(async () => {
+    if (recorderRef.current.isRecording()) {
+      recorderRef.current.stop();
+      setVideoRecording(false);
+      setVideoElapsedSec(0);
+      showToast('Video indiriliyor (.webm)');
+      return;
+    }
+    const canvas = displayCanvasRef.current;
+    if (!canvas) return;
+    await synthRef.current.ensureUnlocked();
+    const ok = recorderRef.current.start(canvas, synthRef.current.getAudioStream());
+    if (ok) {
+      setVideoRecording(true);
+      setVideoElapsedSec(0);
+      showToast('60 FPS video kaydı başladı');
+    } else {
+      showToast('Tarayıcı WebM video kaydını desteklemiyor');
+    }
+  }, [showToast]);
 
   const startRenderLoop = useCallback(
     (activeSessionId: number) => {
@@ -618,6 +832,66 @@ export default function App() {
         for (let i = trails.length - 1; i >= 0; i--) {
           trails[i].alpha -= dtSec * 4.2;
           if (trails[i].alpha <= 0) trails.splice(i, 1);
+        }
+
+        // 2b. Beta motorları: Canlı Looper + Çift El Modülasyon
+        let loopProgressNow = 0;
+        if (betaFlagsRef.current.looper) {
+          loopProgressNow = loopRef.current.tick(now, (ev) => {
+            if (ev.type === 'note' && ev.freq !== undefined) {
+              synth.playPluck(ev.freq, ev.velocity, ev.panX, true);
+              if (betaFlagsRef.current.webMidi && ev.midi !== undefined) {
+                midiRef.current.sendNote(ev.midi, ev.velocity);
+              }
+            } else if (ev.type === 'drum' && ev.kind) {
+              synth.playDrum(ev.kind, ev.velocity, ev.panX, true);
+              if (betaFlagsRef.current.webMidi) {
+                midiRef.current.sendDrum(ev.kind, ev.velocity);
+              }
+            }
+          });
+        }
+
+        let nextCutoff: number | null = null;
+        if (betaFlagsRef.current.dualHandMod && lastGesturesRef.current.length >= 2) {
+          const modHand = lastGesturesRef.current[1];
+          const norm = Math.max(0, Math.min(1, 1 - modHand.palmCenter.y));
+          nextCutoff = synth.setModulation(norm);
+          modActiveRef.current = true;
+          if (betaFlagsRef.current.webMidi) {
+            midiRef.current.sendFilterCC(norm);
+          }
+        } else if (modActiveRef.current) {
+          synth.resetModulation();
+          modActiveRef.current = false;
+        }
+
+        if (now - lastBetaUiSyncRef.current >= 80) {
+          lastBetaUiSyncRef.current = now;
+          if (betaFlagsRef.current.looper) {
+            const st = loopRef.current.getState();
+            setLoopUi((prev) =>
+              prev.recording === st.isRecording &&
+              prev.playing === st.isPlaying &&
+              prev.count === st.eventCount &&
+              Math.abs(prev.progress - loopProgressNow) < 0.008
+                ? prev
+                : {
+                    recording: st.isRecording,
+                    playing: st.isPlaying,
+                    progress: loopProgressNow,
+                    count: st.eventCount,
+                  },
+            );
+          }
+          if (recorderRef.current.isRecording()) {
+            setVideoElapsedSec(recorderRef.current.getElapsedSec());
+          }
+          if (nextCutoff !== null) {
+            setModCutoffHz(nextCutoff);
+          } else {
+            setModCutoffHz((prev) => (prev === null ? prev : null));
+          }
         }
 
         // 3. Sahneyi çiz
@@ -899,6 +1173,8 @@ export default function App() {
     void startCameraSession();
     return () => {
       stopSession();
+      recorderRef.current.stop();
+      midiRef.current.disconnect();
       synthRef.current.close();
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     };
@@ -941,7 +1217,11 @@ export default function App() {
       } else if (key === 'f') {
         void handleToggleFullscreen();
       } else if (key === 'i') {
-        setShowHelp((prev) => !prev);
+        setShowHelp((prev) => {
+          const next = !prev;
+          if (next) setShowBeta(false);
+          return next;
+        });
       } else if (key === 'h') {
         setShowTelemetry((prev) => !prev);
       } else if (key === 'q') {
@@ -964,6 +1244,7 @@ export default function App() {
   ]);
 
   const showLiveUi = status === 'running' || status === 'pointer';
+  const betaActiveCount = Object.values(betaFlags).filter(Boolean).length;
 
   return (
     <main className="app-root">
@@ -978,45 +1259,90 @@ export default function App() {
       />
 
       {showLiveUi && (
-        <Hud
-          mode={mode}
-          onModeChange={handleModeChange}
-          inputSource={inputSource}
-          telemetry={telemetry}
-          showTelemetry={showTelemetry}
-          showHelp={showHelp}
-          onToggleHelp={() => setShowHelp((prev) => !prev)}
-          backdropMode={backdropMode}
-          onCycleBackdrop={handleCycleBackdrop}
-          profile={profile}
-          onCycleProfile={handleCycleProfile}
-          isMuted={isMuted}
-          onToggleMute={handleToggleMute}
-          isFullscreen={isFullscreen}
-          onToggleFullscreen={() => void handleToggleFullscreen()}
-          palette={palette}
-          onPaletteChange={setPalette}
-          brushSize={brushSize}
-          onBrushSizeChange={setBrushSize}
-          symmetryOrder={symmetryOrder}
-          onSymmetryChange={setSymmetryOrder}
-          pointerTool={pointerTool}
-          onPointerToolChange={setPointerTool}
-          onClear={handleClear}
-          onExportPng={handleExportPng}
-          instrument={instrument}
-          onInstrumentChange={handleInstrumentChange}
-          scale={scale}
-          onScaleChange={handleScaleChange}
-          onLoadPreset={handleLoadPreset}
-          drumLayout={drumLayout}
-          onDrumLayoutChange={handleDrumLayoutChange}
-          particleBehavior={particleBehavior}
-          onParticleBehaviorChange={handleParticleBehaviorChange}
-          onSupernova={handleSupernova}
-          onRetryCamera={() => void startCameraSession()}
-          delegateLabel={delegateLabel}
-        />
+        <>
+          <Hud
+            mode={mode}
+            onModeChange={handleModeChange}
+            inputSource={inputSource}
+            telemetry={telemetry}
+            showTelemetry={showTelemetry}
+            showHelp={showHelp}
+            onToggleHelp={() =>
+              setShowHelp((prev) => {
+                const next = !prev;
+                if (next) setShowBeta(false);
+                return next;
+              })
+            }
+            showBeta={showBeta}
+            betaActiveCount={betaActiveCount}
+            onToggleBeta={() =>
+              setShowBeta((prev) => {
+                const next = !prev;
+                if (next) setShowHelp(false);
+                return next;
+              })
+            }
+            backdropMode={backdropMode}
+            onCycleBackdrop={handleCycleBackdrop}
+            profile={profile}
+            onCycleProfile={handleCycleProfile}
+            isMuted={isMuted}
+            onToggleMute={handleToggleMute}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={() => void handleToggleFullscreen()}
+            palette={palette}
+            onPaletteChange={setPalette}
+            brushSize={brushSize}
+            onBrushSizeChange={setBrushSize}
+            symmetryOrder={symmetryOrder}
+            onSymmetryChange={setSymmetryOrder}
+            pointerTool={pointerTool}
+            onPointerToolChange={setPointerTool}
+            onClear={handleClear}
+            onExportPng={handleExportPng}
+            instrument={instrument}
+            onInstrumentChange={handleInstrumentChange}
+            scale={scale}
+            onScaleChange={handleScaleChange}
+            onLoadPreset={handleLoadPreset}
+            drumLayout={drumLayout}
+            onDrumLayoutChange={handleDrumLayoutChange}
+            particleBehavior={particleBehavior}
+            onParticleBehaviorChange={handleParticleBehaviorChange}
+            onSupernova={handleSupernova}
+            onRetryCamera={() => void startCameraSession()}
+            delegateLabel={delegateLabel}
+          />
+
+          <BetaPanel
+            open={showBeta}
+            onClose={() => setShowBeta(false)}
+            flags={betaFlags}
+            onToggle={handleToggleBeta}
+            midiPorts={midiPorts}
+            midiError={midiError}
+            selectedMidiId={selectedMidiId}
+            onSelectMidi={handleSelectMidi}
+            onReconnectMidi={() => void handleReconnectMidi()}
+          />
+
+          <BetaStrip
+            showLooper={betaFlags.looper}
+            loopRecording={loopUi.recording}
+            loopPlaying={loopUi.playing}
+            loopProgress={loopUi.progress}
+            loopEventCount={loopUi.count}
+            onToggleLoopRecord={handleToggleLoopRecord}
+            onToggleLoopPlay={handleToggleLoopPlay}
+            onClearLoop={handleClearLoop}
+            showRecorder={betaFlags.videoRecorder}
+            isVideoRecording={videoRecording}
+            videoElapsedSec={videoElapsedSec}
+            onToggleVideoRecord={() => void handleToggleVideoRecord()}
+            modCutoffHz={betaFlags.dualHandMod ? modCutoffHz : null}
+          />
+        </>
       )}
 
       {toast && (

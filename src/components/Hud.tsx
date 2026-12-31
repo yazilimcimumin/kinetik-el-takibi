@@ -3,6 +3,7 @@ import {
   Download,
   Eraser,
   Eye,
+  FlaskConical,
   HelpCircle,
   Maximize2,
   Minimize2,
@@ -80,6 +81,9 @@ interface HudProps {
   onSupernova: () => void;
   onRetryCamera: () => void;
   delegateLabel: string | null;
+  showBeta: boolean;
+  betaActiveCount: number;
+  onToggleBeta: () => void;
 }
 
 const GESTURE_LABELS: Record<GestureType, string> = {
@@ -135,6 +139,9 @@ export function Hud({
   onSupernova,
   onRetryCamera,
   delegateLabel,
+  showBeta,
+  betaActiveCount,
+  onToggleBeta,
 }: HudProps) {
   return (
     <>
@@ -177,8 +184,18 @@ export function Hud({
         </div>
       )}
 
-      {/* Üst sağ: Hız profili + ikon aksiyonlar */}
+      {/* Üst sağ: Beta Lab + Hız profili + ikon aksiyonlar */}
       <div className="hud-actions">
+        <button
+          type="button"
+          className={`hud-text-btn ${showBeta || betaActiveCount > 0 ? 'is-beta-active' : ''}`}
+          onClick={onToggleBeta}
+          title="Beta Laboratuvarı"
+        >
+          <FlaskConical size={13} />
+          <span>{betaActiveCount > 0 ? `Beta · ${betaActiveCount}` : 'Beta'}</span>
+        </button>
+
         {inputSource === 'camera' ? (
           <button
             type="button"
