@@ -6,6 +6,12 @@ A real-time, low-latency hand-tracking system for **depth-sensitive kinetic air 
 ![MediaPipe](https://img.shields.io/badge/tracking-MediaPipe%20Hands-38bdf8)
 ![Audio](https://img.shields.io/badge/audio-Web%20Audio%20API-8b7cf6)
 
+![Kinetik Spatial Music Mode](./src/assets/images/readme_hero_music_1798728053664.jpg)
+
+| Mandala Symmetry Mode (8x) | Spatial Air Drums (Rhythm Mode) |
+| :---: | :---: |
+| ![Mandala Mode](./src/assets/images/readme_mandala_mode_1798728054748.jpg) | ![Rhythm Mode](./src/assets/images/readme_rhythm_particles_1798728054748.jpg) |
+
 ## Highlights
 
 - **Kinetic Drawing Mode**:
